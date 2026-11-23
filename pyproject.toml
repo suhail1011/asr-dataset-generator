@@ -2,6 +2,7 @@
 name = "asr-dataset-recorder"
 version = "0.1.0"
 description = "Terminal recorder for Hugging Face-compatible ASR datasets"
+authors = [{ name = "suhail1011" }]
 requires-python = ">=3.11"
 dependencies = [
     "datasets[audio]>=2.18,<5",
