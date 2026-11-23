@@ -215,6 +215,22 @@ class RecorderTests(unittest.TestCase):
         self.assertFalse(destination.exists())
         self.assertIsNone(capture._stream)
 
+    def test_audio_capture_writes_exact_requested_staging_path(self):
+        capture = recorder.AudioCapture(16_000, None)
+        capture._stream = mock.Mock()
+        capture._chunks.append(np.zeros(160, dtype=np.float32))
+        destination = self.session.audio_dir / ".000001.recording.wav"
+
+        capture.stop(destination)
+
+        self.assertTrue(destination.is_file())
+        self.assertFalse(
+            (
+                self.session.audio_dir / ".000001.recording.recording.wav"
+            ).exists()
+        )
+        recorder.validate_audio_file(destination, 16_000)
+
     def test_skip_preserves_an_existing_completed_recording(self):
         self._finish_current()
         self.session.move(-1)

@@ -8,9 +8,14 @@ dataset and exporting it in Hugging Face AudioFolder format.
 Python 3.11 or newer is required. The computer also needs a working microphone
 and, on Linux, the PortAudio runtime library.
 
+Install the exact locked dependencies:
+
 ```bash
-uv sync
+uv sync --frozen
 ```
+
+Run project commands through `uv`; no manual virtual-environment activation or
+`pip install` step is required.
 
 ## Use
 
@@ -52,13 +57,14 @@ uv run python recorder.py sentences.txt --output ./my-dataset --export-only
 
 Load the result with:
 
-```python
+```bash
+uv run --frozen python - <<'PY'
 from datasets import load_dataset
 
 dataset = load_dataset("audiofolder", data_dir="./my-dataset/hf_export")
-test = dataset["test"]
-print(test[0]["audio"])
-print(test[0]["text"])
+print(dataset["test"][0]["audio"])
+print(dataset["test"][0]["text"])
+PY
 ```
 
 ## Structure
@@ -83,5 +89,5 @@ language must match the original settings when resuming.
 ## Development checks
 
 ```bash
-uv run python -m unittest discover -s tests
+uv run --frozen python -m unittest discover -s tests
 ```

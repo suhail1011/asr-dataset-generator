@@ -335,8 +335,7 @@ class AudioCapture:
             )
         if len(audio) == 0:
             raise RecorderError("The recording contained no audio.")
-        temporary = destination.with_name(f".{destination.stem}.recording.wav")
-        sf.write(temporary, audio, self.sample_rate, subtype="PCM_16")
+        sf.write(destination, audio, self.sample_rate, subtype="PCM_16")
         self._chunks.clear()
         self._errors.clear()
 
