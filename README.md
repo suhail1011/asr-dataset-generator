@@ -9,8 +9,7 @@ Python 3.11 or newer is required. The computer also needs a working microphone
 and, on Linux, the PortAudio runtime library.
 
 ```bash
-uv venv
-uv pip install -r requirements.txt
+uv sync
 ```
 
 ## Use
@@ -18,7 +17,7 @@ uv pip install -r requirements.txt
 Create a UTF-8 text file containing one sentence per non-empty line, then run:
 
 ```bash
-python recorder.py sentences.txt \
+uv run python recorder.py sentences.txt \
   --output ./my-dataset \
   --sample-rate 16000 \
   --speaker-id speaker_001 \
@@ -34,7 +33,7 @@ session. An existing recording is never replaced unless `R` was pressed first.
 Choose an input device with `--device NAME_OR_NUMBER`; list devices with:
 
 ```bash
-python -c "import sounddevice as sd; print(sd.query_devices())"
+uv run python -c "import sounddevice as sd; print(sd.query_devices())"
 ```
 
 On Linux, if `SPACE` is not detected, run the command in a real interactive
@@ -48,7 +47,7 @@ completed recordings. The export is loaded with Hugging Face `datasets` before
 being installed as the final export. Run it with:
 
 ```bash
-python recorder.py sentences.txt --output ./my-dataset --export-only
+uv run python recorder.py sentences.txt --output ./my-dataset --export-only
 ```
 
 Load the result with:
@@ -84,5 +83,5 @@ language must match the original settings when resuming.
 ## Development checks
 
 ```bash
-python -m unittest discover -s tests
+uv run python -m unittest discover -s tests
 ```

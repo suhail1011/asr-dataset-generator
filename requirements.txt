@@ -1,4 +1,0 @@
-sounddevice>=0.4.6,<1
-soundfile>=0.12,<1
-numpy>=1.24,<3
-datasets[audio]>=2.18,<5
