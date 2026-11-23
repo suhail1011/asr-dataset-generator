@@ -11,6 +11,7 @@ import shutil
 import sys
 import threading
 import time
+from collections import deque
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,6 +27,8 @@ STATUS_PENDING = "pending"
 STATUS_SKIPPED = "skipped"
 STATUS_COMPLETED = "completed"
 VALID_STATUSES = {STATUS_PENDING, STATUS_SKIPPED, STATUS_COMPLETED}
+NON_TTY_KEYS: deque[str] = deque()
+NON_TTY_PARTIAL = ""
 
 
 class RecorderError(RuntimeError):
@@ -222,11 +225,44 @@ class DatasetSession:
     def complete_current(self, path: Path) -> None:
         validate_audio_file(path, self.sample_rate)
         destination = self.audio_path(self.current)
-        os.replace(path, destination)
-        self.current["status"] = STATUS_COMPLETED
-        if self.current_index < len(self.records) - 1:
-            self.current_index += 1
-        self.save()
+        backup = (
+            destination.with_name(f".{destination.name}.{time.time_ns()}.backup")
+            if destination.exists()
+            else None
+        )
+        previous_status = self.current["status"]
+        previous_index = self.current_index
+        if backup is not None:
+            shutil.copy2(destination, backup)
+        try:
+            os.replace(path, destination)
+            self.current["status"] = STATUS_COMPLETED
+            if self.current_index < len(self.records) - 1:
+                self.current_index += 1
+            self.save()
+        except Exception as error:
+            self.current["status"] = previous_status
+            self.current_index = previous_index
+            try:
+                if backup is not None:
+                    os.replace(backup, destination)
+                elif destination.exists():
+                    destination.unlink()
+            except OSError as rollback_error:
+                recovery_path = backup if backup is not None else destination
+                raise RecorderError(
+                    "Could not save the recording, and rollback also failed. "
+                    f"Audio data remains at {recovery_path}: {rollback_error}"
+                ) from error
+            raise
+        if backup is not None:
+            try:
+                backup.unlink()
+            except OSError as exc:
+                print(
+                    f"Warning: could not remove old recording backup {backup}: {exc}",
+                    file=sys.stderr,
+                )
 
 
 class AudioCapture:
@@ -289,12 +325,18 @@ class AudioCapture:
         self._close_stream()
         with self._lock:
             audio = np.concatenate(self._chunks) if self._chunks else np.array([], dtype=np.float32)
+        if self._errors:
+            errors = "; ".join(self._errors)
+            self._chunks.clear()
+            self._errors.clear()
+            raise RecorderError(
+                "The recording failed due to audio backend errors: "
+                f"{errors}. Record this sentence again."
+            )
         if len(audio) == 0:
             raise RecorderError("The recording contained no audio.")
         temporary = destination.with_name(f".{destination.stem}.recording.wav")
         sf.write(temporary, audio, self.sample_rate, subtype="PCM_16")
-        if self._errors:
-            print(f"Warning: audio backend reported: {'; '.join(self._errors)}", file=sys.stderr)
         self._chunks.clear()
         self._errors.clear()
 
@@ -415,9 +457,15 @@ def validate_hf_dataset(export_dir: Path) -> None:
 def export_dataset(session: DatasetSession) -> Path:
     completed = validate_session_for_export(session)
     staging = session.output / ".hf_export.staging"
+    previous = session.output / ".hf_export.previous"
     export_dir = session.output / "hf_export"
     if staging.exists():
         shutil.rmtree(staging)
+    if previous.exists():
+        if export_dir.exists():
+            shutil.rmtree(previous)
+        else:
+            os.replace(previous, export_dir)
     test_dir = staging / "test"
     target_audio = test_dir / "audio"
     target_audio.mkdir(parents=True)
@@ -454,12 +502,37 @@ def export_dataset(session: DatasetSession) -> Path:
         validate_hf_dataset(staging)
 
         if export_dir.exists():
-            shutil.rmtree(export_dir)
-        os.replace(staging, export_dir)
+            os.replace(export_dir, previous)
+        try:
+            os.replace(staging, export_dir)
+        except Exception as error:
+            try:
+                if previous.exists() and not export_dir.exists():
+                    os.replace(previous, export_dir)
+            except OSError as rollback_error:
+                raise RecorderError(
+                    "Could not publish the new export, and rollback also failed. "
+                    f"The previous export remains at {previous}: {rollback_error}"
+                ) from error
+            raise
+        if previous.exists():
+            try:
+                shutil.rmtree(previous)
+            except OSError as exc:
+                print(
+                    f"Warning: could not remove old export backup {previous}: {exc}",
+                    file=sys.stderr,
+                )
         return export_dir
     except Exception:
         if staging.exists():
-            shutil.rmtree(staging)
+            try:
+                shutil.rmtree(staging)
+            except OSError as exc:
+                print(
+                    f"Warning: could not remove failed export staging {staging}: {exc}",
+                    file=sys.stderr,
+                )
         raise
 
 
@@ -480,6 +553,28 @@ def keyboard() -> Iterator[None]:
         termios.tcsetattr(descriptor, termios.TCSADRAIN, previous)
 
 
+def _queue_non_tty_line(line: str) -> None:
+    if line.strip() == "space":
+        NON_TTY_KEYS.append(" ")
+    else:
+        NON_TTY_KEYS.extend(line)
+
+
+def _queue_non_tty_input(text: str, *, end_of_file: bool = False) -> None:
+    global NON_TTY_PARTIAL
+
+    NON_TTY_PARTIAL += text.lower()
+    while "\n" in NON_TTY_PARTIAL:
+        line, NON_TTY_PARTIAL = NON_TTY_PARTIAL.split("\n", 1)
+        _queue_non_tty_line(line.rstrip("\r"))
+    if end_of_file and NON_TTY_PARTIAL:
+        _queue_non_tty_line(NON_TTY_PARTIAL)
+        NON_TTY_PARTIAL = ""
+    elif NON_TTY_PARTIAL and not "space".startswith(NON_TTY_PARTIAL):
+        NON_TTY_KEYS.extend(NON_TTY_PARTIAL)
+        NON_TTY_PARTIAL = ""
+
+
 def read_key(timeout: float = 0.1) -> str | None:
     if os.name == "nt":
         import msvcrt
@@ -489,11 +584,20 @@ def read_key(timeout: float = 0.1) -> str | None:
             return None
         return msvcrt.getwch()
     if not sys.stdin.isatty():
-        line = sys.stdin.readline().strip().lower()
-        if not line:
-            time.sleep(timeout)
+        if NON_TTY_KEYS:
+            return NON_TTY_KEYS.popleft()
+        import select
+
+        readable, _, _ = select.select([sys.stdin], [], [], timeout)
+        if not readable:
             return None
-        return " " if line == "space" else line[0]
+        data = os.read(sys.stdin.fileno(), 4096)
+        if not data:
+            _queue_non_tty_input("", end_of_file=True)
+            time.sleep(timeout)
+            return NON_TTY_KEYS.popleft() if NON_TTY_KEYS else None
+        _queue_non_tty_input(data.decode(errors="replace"))
+        return NON_TTY_KEYS.popleft() if NON_TTY_KEYS else None
     import select
 
     readable, _, _ = select.select([sys.stdin], [], [], timeout)
@@ -594,7 +698,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             run_recorder(session, args.device)
         return 0
-    except (RecorderError, sd.PortAudioError) as exc:
+    except (RecorderError, OSError, sd.PortAudioError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
